@@ -1,0 +1,262 @@
+# PIPELINE DEFINITION
+# Name: ml-training-pipeline
+# Description: End-to-end Kubeflow training pipeline for the Iris dataset.
+# Inputs:
+#    dataset_path: str [Default: 'data/dataset.csv']
+#    model_name: str [Default: 'random_forest']
+components:
+  comp-evaluate-model-component:
+    executorLabel: exec-evaluate-model-component
+    inputDefinitions:
+      artifacts:
+        model_artifact:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+        test_dataset:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+    outputDefinitions:
+      artifacts:
+        evaluation_metrics:
+          artifactType:
+            schemaTitle: system.Metrics
+            schemaVersion: 0.0.1
+  comp-preprocess-data-component:
+    executorLabel: exec-preprocess-data-component
+    inputDefinitions:
+      parameters:
+        dataset_path:
+          parameterType: STRING
+    outputDefinitions:
+      artifacts:
+        test_dataset:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+        train_dataset:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+  comp-train-model-component:
+    executorLabel: exec-train-model-component
+    inputDefinitions:
+      artifacts:
+        train_dataset:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+      parameters:
+        model_name:
+          parameterType: STRING
+    outputDefinitions:
+      artifacts:
+        model_artifact:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+        training_metrics:
+          artifactType:
+            schemaTitle: system.Metrics
+            schemaVersion: 0.0.1
+deploymentSpec:
+  executors:
+    exec-evaluate-model-component:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - evaluate_model_component
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'joblib==1.4.2'\
+          \ 'pandas==2.2.3' 'scikit-learn==1.5.2'  &&  python3 -m pip install --quiet\
+          \ --no-warn-script-location 'kfp==2.16.0' '--no-deps' 'typing-extensions>=3.7.4,<5;\
+          \ python_version<\"3.9\"' && \"$0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef evaluate_model_component(\n    test_dataset: Input[Dataset],\n\
+          \    model_artifact: Input[Model],\n    evaluation_metrics: Output[Metrics],\n\
+          ) -> None:\n    \"\"\"Evaluate the trained model on held-out data.\"\"\"\
+          \n    import joblib\n    import pandas as pd\n    from sklearn.metrics import\
+          \ accuracy_score, f1_score\n\n    test_df = pd.read_csv(test_dataset.path)\n\
+          \    X_test = test_df.drop(columns=[\"species\"])\n    y_test = test_df[\"\
+          species\"]\n\n    artifact_bundle = joblib.load(model_artifact.path)\n \
+          \   model = artifact_bundle[\"model\"]\n    predictions = model.predict(X_test)\n\
+          \n    evaluation_metrics.log_metric(\"test_accuracy\", float(accuracy_score(y_test,\
+          \ predictions)))\n    evaluation_metrics.log_metric(\n        \"macro_f1\"\
+          , float(f1_score(y_test, predictions, average=\"macro\"))\n    )\n\n"
+        image: python:3.10-slim
+    exec-preprocess-data-component:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - preprocess_data_component
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'pandas==2.2.3'\
+          \ 'scikit-learn==1.5.2'  &&  python3 -m pip install --quiet --no-warn-script-location\
+          \ 'kfp==2.16.0' '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"\
+          3.9\"' && \"$0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef preprocess_data_component(\n    dataset_path: str,\n    train_dataset:\
+          \ Output[Dataset],\n    test_dataset: Output[Dataset],\n) -> None:\n   \
+          \ \"\"\"Load, clean, encode, and split the dataset.\"\"\"\n    from pathlib\
+          \ import Path\n\n    import pandas as pd\n    from sklearn.datasets import\
+          \ load_iris\n    from sklearn.model_selection import train_test_split\n\n\
+          \    source_path = Path(dataset_path)\n    if source_path.exists():\n  \
+          \      df = pd.read_csv(source_path)\n    else:\n        iris = load_iris(as_frame=True)\n\
+          \        df = iris.frame.rename(columns={\"target\": \"species\"})\n   \
+          \     df[\"species\"] = df[\"species\"].map(dict(enumerate(iris.target_names)))\n\
+          \n    numeric_columns = df.select_dtypes(include=[\"number\"]).columns\n\
+          \    categorical_columns = df.select_dtypes(exclude=[\"number\"]).columns\n\
+          \n    for column in numeric_columns:\n        df[column] = df[column].fillna(df[column].median())\n\
+          \n    for column in categorical_columns:\n        mode = df[column].mode(dropna=True)\n\
+          \        df[column] = df[column].fillna(mode.iloc[0] if not mode.empty else\
+          \ \"unknown\")\n\n    X = pd.get_dummies(df.drop(columns=[\"species\"]),\
+          \ drop_first=False)\n    y = df[\"species\"]\n    train_df = X.copy()\n\
+          \    test_df = X.copy()\n\n    X_train, X_test, y_train, y_test = train_test_split(\n\
+          \        X, y, test_size=0.2, random_state=42, stratify=y\n    )\n    train_df\
+          \ = X_train.copy()\n    train_df[\"species\"] = y_train.values\n    test_df\
+          \ = X_test.copy()\n    test_df[\"species\"] = y_test.values\n\n    train_df.to_csv(train_dataset.path,\
+          \ index=False)\n    test_df.to_csv(test_dataset.path, index=False)\n\n"
+        image: python:3.10-slim
+    exec-train-model-component:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - train_model_component
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'joblib==1.4.2'\
+          \ 'pandas==2.2.3' 'scikit-learn==1.5.2'  &&  python3 -m pip install --quiet\
+          \ --no-warn-script-location 'kfp==2.16.0' '--no-deps' 'typing-extensions>=3.7.4,<5;\
+          \ python_version<\"3.9\"' && \"$0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef train_model_component(\n    train_dataset: Input[Dataset],\n\
+          \    model_name: str,\n    model_artifact: Output[Model],\n    training_metrics:\
+          \ Output[Metrics],\n) -> None:\n    \"\"\"Train a classifier and persist\
+          \ the model bundle.\"\"\"\n    import joblib\n    import pandas as pd\n\
+          \    from sklearn.ensemble import RandomForestClassifier\n    from sklearn.linear_model\
+          \ import LogisticRegression\n    from sklearn.metrics import accuracy_score\n\
+          \n    train_df = pd.read_csv(train_dataset.path)\n    X_train = train_df.drop(columns=[\"\
+          species\"])\n    y_train = train_df[\"species\"]\n\n    if model_name ==\
+          \ \"logistic_regression\":\n        model = LogisticRegression(max_iter=300,\
+          \ random_state=42)\n    else:\n        model = RandomForestClassifier(n_estimators=150,\
+          \ random_state=42)\n\n    model.fit(X_train, y_train)\n    training_accuracy\
+          \ = accuracy_score(y_train, model.predict(X_train))\n    training_metrics.log_metric(\"\
+          training_accuracy\", float(training_accuracy))\n\n    joblib.dump(\n   \
+          \     {\"model\": model, \"feature_columns\": list(X_train.columns), \"\
+          target_name\": \"species\"},\n        model_artifact.path,\n    )\n\n"
+        image: python:3.10-slim
+pipelineInfo:
+  description: End-to-end Kubeflow training pipeline for the Iris dataset.
+  name: ml-training-pipeline
+root:
+  dag:
+    tasks:
+      evaluate-model-component:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-evaluate-model-component
+        dependentTasks:
+        - preprocess-data-component
+        - train-model-component
+        inputs:
+          artifacts:
+            model_artifact:
+              taskOutputArtifact:
+                outputArtifactKey: model_artifact
+                producerTask: train-model-component
+            test_dataset:
+              taskOutputArtifact:
+                outputArtifactKey: test_dataset
+                producerTask: preprocess-data-component
+        taskInfo:
+          name: evaluate-model-component
+      preprocess-data-component:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-preprocess-data-component
+        inputs:
+          parameters:
+            dataset_path:
+              componentInputParameter: dataset_path
+        taskInfo:
+          name: preprocess-data-component
+      train-model-component:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-train-model-component
+        dependentTasks:
+        - preprocess-data-component
+        inputs:
+          artifacts:
+            train_dataset:
+              taskOutputArtifact:
+                outputArtifactKey: train_dataset
+                producerTask: preprocess-data-component
+          parameters:
+            model_name:
+              componentInputParameter: model_name
+        taskInfo:
+          name: train-model-component
+  inputDefinitions:
+    parameters:
+      dataset_path:
+        defaultValue: data/dataset.csv
+        isOptional: true
+        parameterType: STRING
+      model_name:
+        defaultValue: random_forest
+        isOptional: true
+        parameterType: STRING
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.16.0
